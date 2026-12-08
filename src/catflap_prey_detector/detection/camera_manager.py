@@ -71,9 +71,13 @@ class CameraManager:
             self._started = True
             logger.info("Camera started successfully")
             
-            # Set autofocus to continuous mode
-            self.camera.set_controls({"AfMode": controls.AfModeEnum.Continuous})
-            logger.info("Camera autofocus set to continuous mode")
+            # Set autofocus to continuous mode - only if supported (e.g. Camera Module 3).
+            # Fixed-focus sensors like OV5647 don't advertise AfMode.
+            if "AfMode" in self.camera.camera_controls:
+                self.camera.set_controls({"AfMode": controls.AfModeEnum.Continuous})
+                logger.info("Camera autofocus set to continuous mode")
+            else:
+                logger.info("Camera has no autofocus, skipping AfMode")
             
             # Warm up period
             logger.info(f"Camera warming up for {self.config.warmup_time} seconds...")
