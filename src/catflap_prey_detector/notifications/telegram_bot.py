@@ -3,14 +3,15 @@ import logging
 import asyncio
 from io import BytesIO
 
-from telegram import Update, ReactionTypeEmoji
+from telegram import Update, ReactionTypeEmoji, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ReactionEmoji
 from telegram.ext import (
     Application,
+    CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
 )
-from telegram.error import TimedOut, NetworkError, TelegramError
+from telegram.error import TimedOut, NetworkError, TelegramError, BadRequest
 import httpcore
 import httpx
 from tenacity import (
@@ -235,6 +236,102 @@ async def cmd_photo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         logger.error("Failed to capture image - no bytes returned")
 
 
+# ------------------------------------------------------------------ shadow mode (Claude)
+@retry(
+    stop=stop_after_attempt(3),
+    retry=retry_if_exception_type((TimedOut, NetworkError)),
+    before_sleep=before_sleep_log(logger, logging.WARNING),
+    reraise=True,
+)
+async def send_shadow_event(summary: dict, image_bytes: bytes | None) -> None:
+    """Send one message per cat visit with scores, costs and label buttons."""
+    from catflap_prey_detector.classification.claude_vision.runtime import get_store
+    from catflap_prey_detector.classification.claude_vision.shadow import format_event_caption
+    from catflap_prey_detector.detection.config import claude_vision_config
+
+    store = get_store()
+    caption = format_event_caption(summary, list(claude_vision_config.models), store.month_cost())
+    ev_id = summary["id"]
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton("🐭 Beute", callback_data=f"lbl:{ev_id}:prey"),
+        InlineKeyboardButton("✅ nichts", callback_data=f"lbl:{ev_id}:none"),
+    ]])
+    if image_bytes:
+        image_io = BytesIO(image_bytes)
+        image_io.name = f"besuch_{ev_id}.jpg"
+        msg = await app.bot.send_photo(chat_id=GROUP_ID, photo=image_io, caption=caption, reply_markup=keyboard)
+    else:
+        msg = await app.bot.send_message(chat_id=GROUP_ID, text=caption, reply_markup=keyboard)
+    store.set_tg_message(ev_id, msg.message_id)
+    logger.info(f"Shadow event {ev_id} sent to Telegram")
+
+
+async def on_label_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Store the 🐭/✅ label of a cat visit and show it in the message (can be changed by clicking again)."""
+    from datetime import datetime
+    from catflap_prey_detector.classification.claude_vision.runtime import get_store
+    from catflap_prey_detector.classification.claude_vision.shadow import LABEL_TEXT
+
+    query = update.callback_query
+    try:
+        _, ev_id, label = query.data.split(":")
+        name = query.from_user.first_name or str(query.from_user.id)
+        get_store().set_label(int(ev_id), label, name)
+    except Exception as e:
+        logger.error(f"Invalid label callback {query.data!r}: {e}")
+        await query.answer("Fehler beim Speichern")
+        return
+
+    base = (query.message.caption or query.message.text or "").split("\n✔️")[0]
+    new_text = f"{base}\n✔️ {LABEL_TEXT[label]} – {name}, {datetime.now().strftime('%H:%M')}"
+    try:
+        if query.message.photo:
+            await query.edit_message_caption(caption=new_text, reply_markup=query.message.reply_markup)
+        else:
+            await query.edit_message_text(text=new_text, reply_markup=query.message.reply_markup)
+    except BadRequest as e:  # e.g. "message is not modified"
+        logger.debug(f"Label message not edited: {e}")
+    await query.answer(f"Gespeichert: {LABEL_TEXT[label]}")
+    logger.info(f"Event {ev_id} labeled {label!r} by {name}")
+
+
+async def cmd_costs(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/kosten - estimated Claude costs for the current month."""
+    from catflap_prey_detector.classification.claude_vision.runtime import get_store
+    from catflap_prey_detector.detection.config import claude_vision_config
+
+    store = get_store()
+    m = store.month_cost()
+    lines = [f"💶 {m['month']}: ≈ ${m['total_usd']:.2f}"]
+    if m["calibrated_at"]:
+        lines.append(f"Basis: ${m['actual_usd']:.2f} laut Console ({m['calibrated_at'][:16].replace('T', ' ')}) "
+                     f"+ ${m['estimated_since_usd']:.2f} seitdem geschätzt")
+    else:
+        lines.append("Reine Schätzung aus den Tokens, noch keine Korrektur.")
+    lines.append(f"Korrekturfaktor: {m['factor']:.2f}")
+    lines.append(f"Heute: {store.requests_on_day()}/{claude_vision_config.daily_request_limit} Anfragen")
+    lines.append("Korrigieren mit: /kosten_korrektur 1.23 (Monatswert aus der Claude Console)")
+    await update.message.reply_text("\n".join(lines))
+
+
+async def cmd_cost_correction(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/kosten_korrektur <usd> - set the real month-to-date cost from the Claude Console."""
+    from catflap_prey_detector.classification.claude_vision.runtime import get_store
+
+    try:
+        value = float(context.args[0].replace(",", ".").replace("$", ""))
+        if value < 0:
+            raise ValueError
+    except (IndexError, ValueError):
+        await update.message.reply_text("Bitte so: /kosten_korrektur 1.23  (USD, Monatswert aus der Claude Console)")
+        return
+    m = get_store().set_calibration(value)
+    await update.message.reply_text(
+        f"✅ Gespeichert: {m['month']} = ${value:.2f} laut Console.\n"
+        f"Korrekturfaktor für künftige Schätzungen: {m['factor']:.2f}")
+    logger.info(f"Cost calibration set to ${value:.2f} (factor {m['factor']:.2f})")
+
+
 async def send_startup_message() -> None:
     """Send a funny French startup message when the bot starts"""
     startup_text = "🐱 Bonjour les humains! Le proie-tecteur est maintenant opérationnel 🐭"
@@ -298,6 +395,12 @@ async def main() -> None:
     app.add_handler(CommandHandler("unlock", cmd_unlock))
     app.add_handler(CommandHandler("status", cmd_status))
     app.add_handler(CommandHandler("photo", cmd_photo))
+    from catflap_prey_detector.classification.claude_vision.runtime import shadow_enabled
+    if shadow_enabled():
+        app.add_handler(CallbackQueryHandler(on_label_button, pattern=r"^lbl:"))
+        app.add_handler(CommandHandler("kosten", cmd_costs))
+        app.add_handler(CommandHandler("kosten_korrektur", cmd_cost_correction))
+        logger.info("Shadow mode handlers registered (/kosten, /kosten_korrektur, label buttons)")
     app.add_error_handler(error_handler)
     logger.info("Command handlers registered")
     

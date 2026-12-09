@@ -105,6 +105,33 @@ class PreyDetectionAPIConfig(BaseSettings):
     api_url: str = Field(default="https://prey-detection.florian-mutel.workers.dev", description="Prey detection API endpoint URL")
     prey_detector_api_key: str | None = Field(default=None, description="API key for prey detection service")
 
+class ClaudeVisionConfig(BaseSettings):
+    """Claude vision backend / shadow mode (see docs/CLAUDE_SHADOW_MODE.md).
+
+    Environment variables (e.g. in .envrc): PREY_BACKEND, ANTHROPIC_API_KEY,
+    MAX_FRAMES_PER_EVENT, DAILY_REQUEST_LIMIT, ...
+    """
+    prey_backend: str = Field(default="api", description="'api' = original Prey Detection API, 'claude_shadow' = score with Claude, never lock")
+    anthropic_api_key: str | None = Field(default=None, description="Claude API key (use a dedicated key/workspace)")
+    models: list[str] = Field(default=["claude-haiku-5-5", "claude-sonnet-5-5"], description="Models scored in parallel")
+    model_effort: dict[str, str] = Field(default={"claude-haiku-5-5": "low"}, description="output_config.effort per model (omitted = model default)")
+    prices_usd_per_mtok: dict[str, tuple[float, float]] = Field(
+        default={"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.00, 10.00), "claude-opus-5-5": (4.00, 20.00)},
+        description="(input, output) USD per million tokens, Dec 2026, for cost estimates")
+    max_frames_per_event: int = Field(default=4, description="Max frames sent to Claude per cat visit")
+    daily_request_limit: int = Field(default=300, description="Max API requests per day (one per model per frame)")
+    event_timeout: float = Field(default=5.0, description="Seconds without cat until a visit is considered finished")
+    ssim_threshold: float = Field(default=0.9, description="Frames more similar than this to the last sent frame are not sent")
+    crop_margin: float = Field(default=1.4, description="Crop side = longest cat box side * margin")
+    crop_size: int = Field(default=768, description="Crop is scaled (also up) to this edge length in px")
+    jpeg_quality: int = Field(default=85, description="JPEG quality of saved/sent crops")
+    save_unsent_frames: bool = Field(default=True, description="Also save frames that were not sent (suffix _x)")
+    shadow_dir: str = Field(default="runtime/shadow", description="Directory for shadow-mode images (one subfolder per day)")
+    shadow_db: str = Field(default="runtime/shadow/shadow.sqlite", description="SQLite database for events, scores, labels, costs")
+    max_tokens: int = Field(default=2000, description="max_tokens per request (thinking counts towards it)")
+    request_timeout: float = Field(default=30.0, description="Timeout per API request in seconds")
+
+
 class RuntimeConfig(BaseSettings):
     """Configuration for logging."""
     log_level: str = Field(default="INFO", description="Logging level")
@@ -132,3 +159,4 @@ catflap_config = CatFlapConfig()
 prey_detection_api_config = PreyDetectionAPIConfig()
 runtime_config = RuntimeConfig()
 cloud_sync_config = CloudSyncConfig()
+claude_vision_config = ClaudeVisionConfig()

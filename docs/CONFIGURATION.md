@@ -33,6 +33,14 @@ These must be set before running the system:
 - **`PREY_DETECTOR_API_KEY`** - API authentication key
   - Your API key for authentication
 
+### Claude Shadow Mode (fork extension)
+
+- **`PREY_BACKEND`** - `api` (default, original Prey Detection API) or `claude_shadow`
+  (score cats with Claude vision models, never lock, label via Telegram)
+- **`ANTHROPIC_API_KEY`** - required for `claude_shadow`
+
+See [Claude Shadow Mode](CLAUDE_SHADOW_MODE.md).
+
 ## Optional Environment Variables
 
 ### Google Cloud Storage (for long-term image persistence)
