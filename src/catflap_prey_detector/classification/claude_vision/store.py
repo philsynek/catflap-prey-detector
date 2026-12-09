@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS events (
     limit_reached INTEGER DEFAULT 0,      -- daily request limit hit during event
     best_frame_id INTEGER,
     cost_usd      REAL DEFAULT 0,         -- raw estimate (uncalibrated)
-    label         TEXT,                   -- 'prey' | 'none' | NULL
+    label         TEXT,                   -- 'prey' | 'none' | 'not_cat' | NULL
     labeled_by    TEXT,
     labeled_at    TEXT,
     tg_message_id INTEGER
@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS frames (
     event_id   INTEGER NOT NULL REFERENCES events(id),
     ts         TEXT NOT NULL,
     path       TEXT,
-    sent       INTEGER NOT NULL DEFAULT 0
+    sent       INTEGER NOT NULL DEFAULT 0,
+    yolo_conf  REAL                     -- YOLO confidence of the cat box
 );
 CREATE TABLE IF NOT EXISTS scores (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -68,7 +69,14 @@ class ShadowStore:
         self._db.row_factory = sqlite3.Row
         with self._lock:
             self._db.executescript(SCHEMA)
+            self._migrate()
             self._db.commit()
+
+    def _migrate(self) -> None:
+        """Add columns introduced after the first release (databases created by v1)."""
+        cols = {r[1] for r in self._db.execute("PRAGMA table_info(frames)")}
+        if "yolo_conf" not in cols:
+            self._db.execute("ALTER TABLE frames ADD COLUMN yolo_conf REAL")
 
     def _exec(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
         with self._lock:
@@ -88,9 +96,10 @@ class ShadowStore:
     def new_event(self, started_at: str | None = None) -> int:
         return self._exec("INSERT INTO events (started_at) VALUES (?)", (started_at or now_iso(),)).lastrowid
 
-    def add_frame(self, event_id: int, ts: str, path: str | None, sent: bool) -> int:
-        frame_id = self._exec("INSERT INTO frames (event_id, ts, path, sent) VALUES (?, ?, ?, ?)",
-                              (event_id, ts, path, int(sent))).lastrowid
+    def add_frame(self, event_id: int, ts: str, path: str | None, sent: bool,
+                  yolo_conf: float | None = None) -> int:
+        frame_id = self._exec("INSERT INTO frames (event_id, ts, path, sent, yolo_conf) VALUES (?, ?, ?, ?, ?)",
+                              (event_id, ts, path, int(sent), yolo_conf)).lastrowid
         self._exec("UPDATE events SET n_frames = n_frames + 1, n_sent = n_sent + ? WHERE id = ?",
                    (int(sent), event_id))
         return frame_id
@@ -126,13 +135,15 @@ class ShadowStore:
         ev["scores"] = {r["model"]: {"max": r["max_score"], "avg": r["avg_score"], "n": r["n"]} for r in rows}
         best = self._one("SELECT path FROM frames WHERE id = ?", (ev["best_frame_id"],)) if ev.get("best_frame_id") else None
         ev["best_frame_path"] = best[0] if best else None
+        conf = self._one("SELECT MIN(yolo_conf), MAX(yolo_conf) FROM frames WHERE event_id = ?", (event_id,))
+        ev["yolo_conf_min"], ev["yolo_conf_max"] = (conf[0], conf[1]) if conf else (None, None)
         return ev
 
     def set_tg_message(self, event_id: int, message_id: int) -> None:
         self._exec("UPDATE events SET tg_message_id = ? WHERE id = ?", (message_id, event_id))
 
     def set_label(self, event_id: int, label: str, labeled_by: str) -> None:
-        if label not in ("prey", "none"):
+        if label not in ("prey", "none", "not_cat"):
             raise ValueError(f"invalid label {label!r}")
         self._exec("UPDATE events SET label = ?, labeled_by = ?, labeled_at = ? WHERE id = ?",
                    (label, labeled_by, now_iso(), event_id))

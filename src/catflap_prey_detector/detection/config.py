@@ -130,6 +130,7 @@ class ClaudeVisionConfig(BaseSettings):
     shadow_db: str = Field(default="runtime/shadow/shadow.sqlite", description="SQLite database for events, scores, labels, costs")
     max_tokens: int = Field(default=2000, description="max_tokens per request (thinking counts towards it)")
     request_timeout: float = Field(default=30.0, description="Timeout per API request in seconds")
+    notify_other_classes: bool = Field(default=False, description="In shadow mode also send the generic 'Person detected' messages")
 
 
 class RuntimeConfig(BaseSettings):

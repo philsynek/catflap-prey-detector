@@ -30,21 +30,22 @@ def main(argv: list[str]) -> None:
     with open(ev_file, "w", newline="") as fh:
         w = csv.writer(fh)
         w.writerow(["event_id", "started_at", "ended_at", "n_frames", "n_sent", "label", "labeled_by",
-                    *[f"max_{m}" for m in models], *[f"avg_{m}" for m in models], "cost_usd", "best_frame"])
+                    *[f"max_{m}" for m in models], *[f"avg_{m}" for m in models], "yolo_conf_min", "yolo_conf_max", "cost_usd", "best_frame"])
         for (ev_id,) in events:
             s = store.event_summary(ev_id)
             w.writerow([s["id"], s["started_at"], s["ended_at"], s["n_frames"], s["n_sent"], s["label"],
                         s["labeled_by"], *[s["scores"].get(m, {}).get("max") for m in models],
-                        *[s["scores"].get(m, {}).get("avg") for m in models], f"{s['cost_usd']:.5f}",
+                        *[s["scores"].get(m, {}).get("avg") for m in models], s["yolo_conf_min"],
+                        s["yolo_conf_max"], f"{s['cost_usd']:.5f}",
                         s["best_frame_path"]])
 
-    rows = store._all("SELECT f.event_id, f.ts, f.path, s.model, s.score, s.input_tokens, s.output_tokens,"
+    rows = store._all("SELECT f.event_id, f.ts, f.path, f.yolo_conf, s.model, s.score, s.input_tokens, s.output_tokens,"
                       " s.latency_s, s.cost_usd, s.error, e.label FROM scores s JOIN frames f ON f.id = s.frame_id"
                       " JOIN events e ON e.id = f.event_id WHERE f.ts LIKE ? ORDER BY f.id, s.model", (f"{period}%",))
     fr_file = out_dir / f"shadow_frames_{tag}.csv"
     with open(fr_file, "w", newline="") as fh:
         w = csv.writer(fh)
-        w.writerow(["event_id", "ts", "path", "model", "score", "input_tokens", "output_tokens",
+        w.writerow(["event_id", "ts", "path", "yolo_conf", "model", "score", "input_tokens", "output_tokens",
                     "latency_s", "cost_usd", "error", "event_label"])
         for r in rows:
             w.writerow(list(r))

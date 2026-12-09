@@ -75,6 +75,8 @@ def test_store_event_flow_and_labels(tmp_path):
     assert st.requests_on_day() == 3
     st.set_label(ev, "prey", "Philipp")
     assert st.event_summary(ev)["label"] == "prey"
+    st.set_label(ev, "not_cat", "Philipp")
+    assert st.event_summary(ev)["label"] == "not_cat"
     with pytest.raises(ValueError):
         st.set_label(ev, "maybe", "x")
 
@@ -123,7 +125,7 @@ def test_shadow_tracker_end_to_end(tmp_path, monkeypatch):
     rng = np.random.default_rng(0)
     for _ in range(5):  # 5 different frames, only 2 may be sent
         frame = rng.integers(0, 255, (360, 640, 3), dtype=np.uint8)
-        tracker.update((200, 50, 150, 200), frame)
+        tracker.update((200, 50, 150, 200), frame, 0.52)
     tracker.update(None, frame)  # frames without cat are ignored
 
     deadline = time.time() + 5
@@ -142,6 +144,8 @@ def test_shadow_tracker_end_to_end(tmp_path, monkeypatch):
 
     caption = shadow.format_event_caption(summary, settings.models, store.month_cost())
     assert "Haiku 30 · Sonnet 70" in caption and "War Beute dabei?" in caption
+    assert "Katze erkannt (YOLO): 0.52" in caption
+    assert summary["yolo_conf_max"] == pytest.approx(0.52)
 
 
 def test_daily_limit(tmp_path, monkeypatch):
@@ -158,3 +162,17 @@ def test_daily_limit(tmp_path, monkeypatch):
     ev = store.event_summary(1)
     assert ev["n_sent"] == 0 and ev["limit_reached"] == 1
     loop.close()
+
+
+def test_migration_adds_yolo_conf(tmp_path):
+    """A database created by the first version (without frames.yolo_conf) is upgraded."""
+    import sqlite3
+    db = tmp_path / "old.sqlite"
+    con = sqlite3.connect(db)
+    con.executescript("CREATE TABLE frames (id INTEGER PRIMARY KEY AUTOINCREMENT, event_id INTEGER NOT NULL,"
+                      " ts TEXT NOT NULL, path TEXT, sent INTEGER NOT NULL DEFAULT 0);")
+    con.commit(); con.close()
+    st = ShadowStore(db)
+    ev = st.new_event()
+    st.add_frame(ev, datetime.now().isoformat(), "a.jpg", True, 0.8)
+    assert st.event_summary(ev)["yolo_conf_max"] == pytest.approx(0.8)

@@ -26,9 +26,14 @@ Real images from the own flap are needed to decide — hence shadow mode.
 4. `DAILY_REQUEST_LIMIT` (default 300 requests/day, one request = one model × one frame)
    caps costs. Above the limit frames are only saved.
 5. After the cat is gone for `EVENT_TIMEOUT` seconds, one Telegram message is sent:
-   best frame, max score per model, cost of the visit, month-to-date cost, and buttons
-   **🐭 Beute** / **✅ nichts**. Clicking stores the label (click again to change it).
-6. The generic "Cat detected" message is suppressed in shadow mode (persons still notify).
+   best frame, max score per model, YOLO cat confidence, cost of the visit,
+   month-to-date cost, and buttons **🐭 Beute** / **✅ nichts** / **🚫 keine Katze**.
+   Clicking stores the label (click again to change it).
+6. Generic messages ("Cat detected", "Person detected") are suppressed in shadow mode.
+   Set `NOTIFY_OTHER_CLASSES=true` to get "Person detected" messages again.
+   Note: keep `person` in `classes_of_interest` anyway. YOLO assigns each box to the
+   best-scoring class of interest; without `person` as alternative, people are more
+   often classified as cats.
 7. The original Prey Detection API is never called and the RFID jammer is never switched.
 
 ## Configuration (.envrc)
@@ -39,6 +44,7 @@ export ANTHROPIC_API_KEY="sk-ant-..."      # dedicated key, ideally its own work
 # optional overrides
 export MAX_FRAMES_PER_EVENT=4
 export DAILY_REQUEST_LIMIT=300
+export NOTIFY_OTHER_CLASSES=false
 ```
 
 All options with defaults: `ClaudeVisionConfig` in `src/catflap_prey_detector/detection/config.py`.
@@ -65,6 +71,10 @@ runtime/shadow/
 
 - Filename: date, time (ms), visit number, frame number. EXIF `DateTime` and
   `DateTimeOriginal` (+ `SubSecTimeOriginal`) carry the same timestamp.
+- Labels: `prey`, `none`, `not_cat`. Visits labeled `not_cat` (YOLO false positives)
+  must be excluded when comparing the Claude models; together with the stored YOLO
+  confidence (`frames.yolo_conf`) they show which cat threshold avoids wasted API
+  calls, and they are hard negatives for training an own model later.
 - Export to CSV:
   `uv run python -m catflap_prey_detector.classification.claude_vision.export 2026-12`
   → `runtime/shadow/shadow_events_2026-12.csv` and `shadow_frames_2026-12.csv`.

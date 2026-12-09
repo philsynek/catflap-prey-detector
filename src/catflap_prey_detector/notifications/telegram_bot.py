@@ -255,6 +255,7 @@ async def send_shadow_event(summary: dict, image_bytes: bytes | None) -> None:
     keyboard = InlineKeyboardMarkup([[
         InlineKeyboardButton("🐭 Beute", callback_data=f"lbl:{ev_id}:prey"),
         InlineKeyboardButton("✅ nichts", callback_data=f"lbl:{ev_id}:none"),
+        InlineKeyboardButton("🚫 keine Katze", callback_data=f"lbl:{ev_id}:not_cat"),
     ]])
     if image_bytes:
         image_io = BytesIO(image_bytes)

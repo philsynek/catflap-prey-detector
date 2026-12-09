@@ -74,7 +74,8 @@ class ClaudeShadowTracker:
         self._session = None  # aiohttp session, created lazily inside the loop
 
     # ---------------------------------------------------------------- detection thread
-    def update(self, cat_box_xywh: tuple[float, float, float, float] | None, frame: np.ndarray) -> None:
+    def update(self, cat_box_xywh: tuple[float, float, float, float] | None, frame: np.ndarray,
+               yolo_conf: float | None = None) -> None:
         if cat_box_xywh is None:
             return
         loop = self._loop_getter()
@@ -118,7 +119,7 @@ class ClaudeShadowTracker:
             except Exception as e:
                 logger.error(f"Saving shadow frame failed: {e}")
                 return
-            frame_id = self.store.add_frame(ev.id, ts.isoformat(timespec="milliseconds"), str(path), send)
+            frame_id = self.store.add_frame(ev.id, ts.isoformat(timespec="milliseconds"), str(path), send, yolo_conf)
             if send:
                 ev.sent += 1
                 ev.last_sent_thumb = thumb
@@ -187,6 +188,9 @@ def format_event_caption(summary: dict, models: list[str], month_cost: dict) -> 
         sc = summary["scores"].get(m)
         score_parts.append(f"{short_model_name(m)} {sc['max']}" if sc and sc["max"] is not None else f"{short_model_name(m)} –")
     lines.append("Beute-Wert (max): " + " · ".join(score_parts))
+    if summary.get("yolo_conf_max") is not None:
+        lo, hi = summary["yolo_conf_min"], summary["yolo_conf_max"]
+        lines.append(f"Katze erkannt (YOLO): {hi:.2f}" if abs(hi - lo) < 0.005 else f"Katze erkannt (YOLO): {lo:.2f}–{hi:.2f}")
     if summary.get("limit_reached"):
         lines.append("⚠️ Tageslimit erreicht, nicht alle Bilder bewertet")
     factor = month_cost.get("factor", 1.0)
@@ -195,4 +199,4 @@ def format_event_caption(summary: dict, models: list[str], month_cost: dict) -> 
     return "\n".join(lines)
 
 
-LABEL_TEXT = {"prey": "🐭 Beute", "none": "✅ nichts"}
+LABEL_TEXT = {"prey": "🐭 Beute", "none": "✅ nichts", "not_cat": "🚫 keine Katze"}

@@ -6,7 +6,7 @@ from catflap_prey_detector.notifications.telegram_bot import notify_event
 from catflap_prey_detector.notifications import telegram_bot
 from catflap_prey_detector.detection.tracker import DetectionTracker
 from catflap_prey_detector.detection.prey_detector_tracker import PausablePreyDetectorTracker
-from catflap_prey_detector.detection.config import detector_config, yolo_config
+from catflap_prey_detector.detection.config import detector_config, yolo_config, claude_vision_config
 from catflap_prey_detector.classification.claude_vision.runtime import shadow_enabled
 from catflap_prey_detector.classification.claude_vision.imaging import yolo_box_to_frame
 from catflap_prey_detector.detection.camera_manager import CameraManager
@@ -62,6 +62,7 @@ def run_detection_pipeline(notify_telegram=False, save_images=False, prey_detect
                     
                     trigger_object_position = None
                     trigger_box = None  # largest cat box in frame pixels (x, y, w, h), for shadow mode
+                    trigger_conf = None  # YOLO confidence of that box
                     
                     if detections:
                         for detection in detections:
@@ -83,6 +84,7 @@ def run_detection_pipeline(notify_telegram=False, save_images=False, prey_detect
                                                         detection.rect.h, current_frame.shape, yolo_config.image_size)
                                 if trigger_box is None or box[2] * box[3] > trigger_box[2] * trigger_box[3]:
                                     trigger_box = box
+                                    trigger_conf = float(detection.prob)
                         
                         logger.info(f"Found {len(detections)} objects at {timestamp.strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]}, {trigger_object_position=}")
                     else:
@@ -93,12 +95,13 @@ def run_detection_pipeline(notify_telegram=False, save_images=False, prey_detect
                     detections = []
                     trigger_object_position = None
                     trigger_box = None
+                    trigger_conf = None
                 
                 try:
                     expired_objects = detection_tracker.update(detections, current_frame, timestamp)
                     if shadow_tracker is not None:
                         # only frames with a YOLO cat box are used; no follow-up burst needed
-                        shadow_tracker.update(trigger_box, current_frame)
+                        shadow_tracker.update(trigger_box, current_frame, trigger_conf)
                     else:
                         prey_detector_tracker.update(trigger_object_position, current_frame)
                     
@@ -114,8 +117,10 @@ def run_detection_pipeline(notify_telegram=False, save_images=False, prey_detect
                         class_name = yolo_detector.classes_of_interest[label]
                         logger.info(f"Expired detection: {class_name=} (confidence: {confidence:.3f})")
                         
-                        if shadow_tracker is not None and label == detector_config.prey_detection_trigger_class_id:
-                            continue  # cat visits are reported by the shadow tracker (with scores)
+                        if shadow_tracker is not None and (
+                                label == detector_config.prey_detection_trigger_class_id
+                                or not claude_vision_config.notify_other_classes):
+                            continue  # cats: reported by the shadow tracker; others: off unless NOTIFY_OTHER_CLASSES
                         if notify_telegram:
                             message = f"{class_name.capitalize()} detected at {timestamp.strftime('%Y-%m-%d %H:%M:%S')}"
                             try:
